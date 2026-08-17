@@ -94,8 +94,10 @@ function Create-PullRequest {
         Write-Log "Created branch $branch"
     }
 
-    if ($IncludeObsidianGraph) { Invoke-Git add -A }
-    else { Invoke-Git add -A -- . ':(exclude).obsidian/graph.json' }
+    # Pass Git flags as a single array. Otherwise PowerShell can interpret
+    # Git's `-A` flag as an abbreviated parameter of Invoke-Git.
+    if ($IncludeObsidianGraph) { Invoke-Git -Arguments @('add', '-A') }
+    else { Invoke-Git -Arguments @('add', '-A', '--', '.', ':(exclude).obsidian/graph.json') }
 
     & git '-c' "safe.directory=$repo" '-C' $repo diff --cached --quiet
     if ($LASTEXITCODE -eq 0) {
@@ -107,8 +109,19 @@ function Create-PullRequest {
     Invoke-Git commit -m $CommitMessage
     Invoke-Git push -u origin $branch
 
-    $existingUrl = (& gh pr view $branch --repo $githubRepo --json url --jq .url 2>$null).Trim()
-    if ($LASTEXITCODE -eq 0 -and $existingUrl) {
+    # `gh pr view` returns a non-zero exit code when no PR exists yet. That is
+    # expected here, so prevent ErrorActionPreference from stopping execution
+    # before `gh pr create` can run.
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        $existingUrl = (& gh pr view $branch --repo $githubRepo --json url --jq .url 2>$null).Trim()
+        $prViewExitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+    if ($prViewExitCode -eq 0 -and $existingUrl) {
         Write-Log "Branch pushed; existing pull request: $existingUrl"
         return
     }
